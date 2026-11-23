@@ -3,6 +3,7 @@
 namespace KeypointSolutions\LaravelVox\Translation\Drivers;
 
 use Carbon\CarbonInterface;
+use KeypointSolutions\LaravelVox\Support\VoxRuntimeLimits;
 use Throwable;
 
 /**
@@ -19,12 +20,15 @@ class TranslationBatcher
     public const MAX_CHARACTERS = 6000;
 
     /**
-     * Execution time granted before each AI call: the provider timeout plus room to save the results.
+     * Execution time granted before each AI call: the provider timeout plus room to save the results. A batch gets
+     * twice as much, for the retries of items its reply garbled.
      */
     private const AI_CALL_TIME_LIMIT_SECONDS = 90;
 
     /**
-     * Split items into batches small enough for one request, keeping their keys and order.
+     * Split items into batches small enough for one request, keeping their keys. Items are grouped by target locale,
+     * so a batch asks for one language wherever a locale has several items; locales with a single item, as when one
+     * key is translated into every language, share batches.
      *
      * @template TKey of array-key
      *
@@ -33,25 +37,49 @@ class TranslationBatcher
      */
     public function chunk(array $items): array
     {
-        $batches = [];
-        $batch = [];
-        $characters = 0;
+        $byTarget = [];
 
         foreach ($items as $key => $item) {
-            $length = mb_strlen($item['text']);
-
-            if ($batch !== [] && (count($batch) === self::MAX_ITEMS || $characters + $length > self::MAX_CHARACTERS)) {
-                $batches[] = $batch;
-                $batch = [];
-                $characters = 0;
-            }
-
-            $batch[$key] = $item;
-            $characters += $length;
+            $byTarget[$item['target']][$key] = $item;
         }
 
-        if ($batch !== []) {
-            $batches[] = $batch;
+        $groups = [];
+        $single = [];
+
+        foreach ($byTarget as $group) {
+            if (count($group) === 1) {
+                $single += $group;
+            } else {
+                $groups[] = $group;
+            }
+        }
+
+        if ($single !== []) {
+            $groups[] = $single;
+        }
+
+        $batches = [];
+
+        foreach ($groups as $group) {
+            $batch = [];
+            $characters = 0;
+
+            foreach ($group as $key => $item) {
+                $length = mb_strlen($item['text']);
+
+                if ($batch !== [] && (count($batch) === self::MAX_ITEMS || $characters + $length > self::MAX_CHARACTERS)) {
+                    $batches[] = $batch;
+                    $batch = [];
+                    $characters = 0;
+                }
+
+                $batch[$key] = $item;
+                $characters += $length;
+            }
+
+            if ($batch !== []) {
+                $batches[] = $batch;
+            }
         }
 
         return $batches;
@@ -74,7 +102,7 @@ class TranslationBatcher
         }
 
         if (count($items) > 1 && $driver instanceof BatchTranslationDriver) {
-            $this->extendTimeLimitForAiCall(self::AI_CALL_TIME_LIMIT_SECONDS * 2);
+            app(VoxRuntimeLimits::class)->extendTime(self::AI_CALL_TIME_LIMIT_SECONDS * 2);
 
             try {
                 return $driver->translateMany($items, $sourceLocale);
@@ -90,7 +118,7 @@ class TranslationBatcher
                 break;
             }
 
-            $this->extendTimeLimitForAiCall(self::AI_CALL_TIME_LIMIT_SECONDS);
+            app(VoxRuntimeLimits::class)->extendTime(self::AI_CALL_TIME_LIMIT_SECONDS);
 
             try {
                 $results[$key] = $driver->translate($item['text'], $sourceLocale, $item['target'], $item['context'] ?? []);
@@ -102,18 +130,5 @@ class TranslationBatcher
         }
 
         return $results;
-    }
-
-    /**
-     * Restart PHP's execution timer so a slow provider response cannot end the request with a fatal error. Runtimes
-     * without a limit, such as the CLI, are left unlimited. A batch gets room for the retries of items its reply garbled.
-     */
-    private function extendTimeLimitForAiCall(int $seconds): void
-    {
-        $limit = (int) ini_get('max_execution_time');
-
-        if ($limit > 0 && function_exists('set_time_limit')) {
-            set_time_limit(max($limit, $seconds));
-        }
     }
 }

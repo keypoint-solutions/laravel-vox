@@ -190,6 +190,10 @@ class ManageTranslationController
         return Inertia::flash('success', $message)->back();
     }
 
+    /**
+     * Approve or reopen the selected translations. A selection can span every page of a filter, so it is applied
+     * in chunks that stay inside the database's bound parameter limit.
+     */
     public function bulkApproval(Request $request, VoxAuditLogger $auditLogger): RedirectResponse
     {
         $validated = $request->validate([
@@ -198,18 +202,24 @@ class ManageTranslationController
             'status' => ['required', Rule::in(['pending', 'approved'])],
         ]);
         $status = $validated['status'];
-        $ids = VoxTranslation::query()
-            ->where('is_pending_delete', false)
-            ->whereIn('id', $validated['ids'])
-            ->pluck('id')
-            ->all();
+        $ids = [];
 
-        VoxTranslation::query()
-            ->whereIn('id', $ids)
-            ->toBase()
-            ->update(['status' => $status]);
+        foreach (array_chunk($validated['ids'], 500) as $chunk) {
+            $chunkIds = VoxTranslation::query()
+                ->where('is_pending_delete', false)
+                ->whereIn('id', $chunk)
+                ->pluck('id')
+                ->all();
 
-        VoxTranslationValue::query()->whereIn('translation_id', $ids)->update(['is_approved' => $status === 'approved']);
+            VoxTranslation::query()
+                ->whereIn('id', $chunkIds)
+                ->toBase()
+                ->update(['status' => $status]);
+
+            VoxTranslationValue::query()->whereIn('translation_id', $chunkIds)->update(['is_approved' => $status === 'approved']);
+
+            $ids = [...$ids, ...$chunkIds];
+        }
 
         $action = $status === 'approved' ? 'translations-bulk-approved' : 'translations-bulk-reopened';
         $auditLogger->record($action, [

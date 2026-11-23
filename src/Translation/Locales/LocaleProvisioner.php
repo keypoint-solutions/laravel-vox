@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use KeypointSolutions\LaravelVox\Models\VoxTranslation;
 use KeypointSolutions\LaravelVox\Models\VoxTranslationRule;
+use KeypointSolutions\LaravelVox\Models\VoxTranslationValue;
 use KeypointSolutions\LaravelVox\Support\VoxAuditLogger;
 use KeypointSolutions\LaravelVox\Support\VoxConfig;
 use KeypointSolutions\LaravelVox\Support\VoxMutationLock;
@@ -75,16 +76,14 @@ class LocaleProvisioner
         if ($useDefault) {
             return app(TranslationFileTransaction::class)->run(fn (): LocaleProvisionResult => VoxConfig::connection()->transaction(function () use ($locale, $baseLocale): LocaleProvisionResult {
                 $clearedRules = $this->clearStaleFallbackRules($locale);
-                $this->synchronizer->sync();
+                if (! $this->synchronizer->coversLocale($baseLocale)) {
+                    $this->synchronizer->sync();
+                }
                 if (! $this->settings->save(['provisioned_locales' => array_values(array_unique([...$this->settings->provisionedLocales(), $locale]))])) {
                     throw new RuntimeException('Settings storage is unavailable. Run the Laravel Vox migrations and try again.');
                 }
                 app(TranslationFallbackRules::class)->save($locale, 'locale', 'default');
-                $count = 0;
-                foreach (VoxTranslation::query()->where('is_pending_delete', false)->where('is_orphan', false)->lazyById() as $translation) {
-                    $translation->values()->firstOrCreate(['locale' => $locale], ['value' => '', 'is_approved' => true, 'is_pending_publish' => false]);
-                    $count++;
-                }
+                $count = $this->createFollowingValues($locale);
                 $this->auditLogger->record('locale-provisioned', ['locale' => $locale, 'source_locale' => $baseLocale, 'use_default' => true, 'values' => $count, 'cleared_fallback_rules' => $clearedRules]);
 
                 return new LocaleProvisionResult($locale, 0, $count, 0);
@@ -147,7 +146,7 @@ class LocaleProvisioner
                 ->values()
                 ->all();
 
-            VoxConfig::connection()
+            app(TranslationFileTransaction::class)->run(fn () => VoxConfig::connection()
                 ->transaction(function () use (
                     $stagedPaths,
                     $stagingPath,
@@ -171,8 +170,6 @@ class LocaleProvisioner
                             throw new RuntimeException("Locale file [{$relativePath}] already exists.");
                         }
 
-                        File::ensureDirectoryExists(dirname($destination));
-
                         app(TranslationFileTransaction::class)->replace($destination, File::get($stagedPath));
 
                         $installedFiles[] = $destination;
@@ -189,7 +186,7 @@ class LocaleProvisioner
                         );
                     }
 
-                    $syncResult = $this->synchronizer->sync();
+                    $imported = $this->synchronizer->importLocale($locale);
 
                     $this->auditLogger->record('locale-provisioned', [
                         'locale' => $locale,
@@ -198,10 +195,10 @@ class LocaleProvisioner
                         'values' => $valueCount,
                         'translated_values' => $translatedValueCount,
                         'auto_translated' => $autoTranslate,
-                        'reopened_translations' => $syncResult->reopenedTranslations(),
+                        'full_sync' => $imported === null,
                         'cleared_fallback_rules' => $clearedRules,
                     ]);
-                });
+                }));
 
             return new LocaleProvisionResult(
                 $locale,
@@ -225,6 +222,50 @@ class LocaleProvisioner
         } finally {
             File::deleteDirectory($stagingPath);
         }
+    }
+
+    /**
+     * Give every active translation an empty, approved value in a locale that follows the base language, keeping
+     * values the locale already has.
+     *
+     * @return int The number of active translations.
+     */
+    private function createFollowingValues(string $locale): int
+    {
+        $existing = VoxTranslationValue::query()->where('locale', $locale)->toBase()->pluck('translation_id')->flip();
+        $timestamp = now()->toDateTimeString();
+        $count = 0;
+
+        VoxTranslation::query()
+            ->where('is_pending_delete', false)
+            ->where('is_orphan', false)
+            ->toBase()
+            ->select('id')
+            ->chunkById(200, function ($translations) use ($existing, $locale, $timestamp, &$count): void {
+                $rows = [];
+
+                foreach ($translations as $translation) {
+                    $count++;
+
+                    if (! $existing->has($translation->id)) {
+                        $rows[] = [
+                            'translation_id' => $translation->id,
+                            'locale' => $locale,
+                            'value' => '',
+                            'is_approved' => true,
+                            'is_pending_publish' => false,
+                            'created_at' => $timestamp,
+                            'updated_at' => $timestamp,
+                        ];
+                    }
+                }
+
+                if ($rows !== []) {
+                    VoxTranslationValue::query()->insert($rows);
+                }
+            });
+
+        return $count;
     }
 
     /**

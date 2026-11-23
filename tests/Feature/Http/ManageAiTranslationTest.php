@@ -80,8 +80,8 @@ it('bulk translates only missing target values and returns affected translations
     Http::assertSentCount(1);
     Http::assertSent(fn (Request $request): bool => str_contains($request['instructions'], 'return only a JSON object')
         && json_decode($request['input'], true) === [
-            '1' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__.', 'target' => 'fr'],
-            '2' => ['text' => 'Goodbye', 'target' => 'fr'],
+            '1' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__.', 'target' => 'French (fr)'],
+            '2' => ['text' => 'Goodbye', 'target' => 'French (fr)'],
         ]);
 });
 
@@ -183,7 +183,7 @@ it('translates one key into every locale in a single request', function (): void
     config()->set('vox.translate.providers.openai.api_key', 'test-key');
     Http::fake(['*' => Http::response(['output' => [['type' => 'message', 'content' => [[
         'type' => 'output_text',
-        'text' => json_encode(['1' => 'Hallo __LARAVEL_PLACEHOLDER_0__', '2' => 'Bonjour __LARAVEL_PLACEHOLDER_0__']),
+        'text' => json_encode(['1-de' => 'Hallo __LARAVEL_PLACEHOLDER_0__', '2-fr' => 'Bonjour __LARAVEL_PLACEHOLDER_0__']),
     ]]]]])]);
 
     $translation = VoxTranslation::factory()->withValues(['en' => 'Hello :name'])->create(['group' => 'messages', 'key' => 'greeting']);
@@ -193,8 +193,9 @@ it('translates one key into every locale in a single request', function (): void
         ->assertInertiaFlash('translated_values', ['de' => 'Hallo :name', 'fr' => 'Bonjour :name']);
 
     Http::assertSentCount(1);
-    Http::assertSent(fn (Request $request): bool => str_contains($request['instructions'], "each item's target locale")
-        && array_column(json_decode($request['input'], true), 'target') === ['de', 'fr']);
+    Http::assertSent(fn (Request $request): bool => str_contains($request['instructions'], "each item's target language")
+        && str_contains($request['instructions'], 'write every translation in the language of its own ID')
+        && array_map(fn (array $item): string => $item['target'], json_decode($request['input'], true)) === ['1-de' => 'German (de)', '2-fr' => 'French (fr)']);
 });
 
 it('AI translates draft dynamic values before creating the translation', function (): void {

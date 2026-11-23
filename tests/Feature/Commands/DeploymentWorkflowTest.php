@@ -213,6 +213,27 @@ it('publishes approved pending wording through the publish command', function ()
         ->and($value->fresh()->is_pending_publish)->toBeFalse();
 });
 
+it('reports what the publish command wrote and what it left out', function (): void {
+    app(TranslationDeployment::class)->deploy();
+    $value = VoxTranslation::query()->where('key', 'greeting')->firstOrFail()->values()->firstOrFail();
+    $value->saveDraft('Approved manager wording', true);
+
+    $this->artisan('vox:publish')
+        ->expectsOutputToContain('Approved translation edits and pending deletions published.')
+        ->expectsOutputToContain('Values written: 1 across 1 language file.')
+        ->assertSuccessful();
+
+    $value->refresh()->saveDraft('Unapproved draft');
+
+    $this->artisan('vox:publish')
+        ->expectsOutputToContain('Nothing to publish: no approved translation edits or pending deletions were waiting.')
+        ->expectsOutputToContain('Values written: 0 across 0 language files.')
+        ->expectsOutputToContain('Not published: 1 draft value is waiting for approval in Manage.')
+        ->assertSuccessful();
+
+    expect((require $this->fixtureRoot.'/lang/en/messages.php')['greeting'])->toBe('Approved manager wording');
+});
+
 it('rewrites frontend artifacts from live wording without publishing newer drafts', function (): void {
     config()->set('vox.frontend.runtime.enabled', true);
     config()->set('vox.frontend.runtime.path', $this->fixtureRoot.'/runtime');

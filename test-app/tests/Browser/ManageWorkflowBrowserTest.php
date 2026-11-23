@@ -179,6 +179,47 @@ it('changes page size while retaining filters and resetting the page', function 
         ->assertNoJavaScriptErrors();
 });
 
+it('keeps the selection across pages, selects every matching row and approves them together', function (): void {
+    VoxTranslationFactory::new()->count(60)->pending()->create(['group' => 'browser', 'is_orphan' => false]);
+
+    visit('/vox/manage?group=browser&scope=group')
+        ->click('button[aria-label="Select all visible translations"]')
+        ->assertSeeIn('[data-test="selection-summary"]', '25 selected')
+        ->assertEnabled('[data-test="bulk-delete-keys"]')
+        ->click('button[aria-label="Next page"]')
+        ->waitForText('Page 2 of 3')
+        ->assertSeeIn('[data-test="selection-summary"]', '25 selected, 25 on other pages')
+        ->assertDisabled('[data-test="bulk-delete-keys"]')
+        ->assertVisible('[data-test="page-scoped-cleanup-hint"]')
+        ->click('[data-test="clear-selection"]')
+        ->assertSeeIn('[data-test="selection-summary"]', 'Select all visible translations')
+        ->click('button[aria-label="Select all visible translations"]')
+        ->click('[data-test="select-all-matching"]')
+        ->waitForText('60 selected across all pages')
+        ->pressAndWaitFor('Approve')
+        ->assertSee('Approved 60 translations.')
+        ->assertSeeIn('[data-test="selection-summary"]', 'Select all visible translations')
+        ->assertNoJavaScriptErrors();
+
+    expect(VoxTranslation::query()->where('group', 'browser')->where('status', 'approved')->count())->toBe(60);
+});
+
+it('clears the selection when the listing is filtered', function (): void {
+    VoxTranslationFactory::new()->count(3)->pending()->create(['group' => 'browser', 'is_orphan' => false]);
+    VoxTranslationFactory::new()->approved()->create(['group' => 'browser', 'is_orphan' => false]);
+
+    visit('/vox/manage?group=browser&scope=group')
+        ->click('button[aria-label="Select all visible translations"]')
+        ->assertSeeIn('[data-test="selection-summary"]', '4 selected')
+        ->select('select[aria-label="Records per page"]', '50')
+        ->waitForText('Page 1 of 1')
+        ->assertSeeIn('[data-test="selection-summary"]', '4 selected')
+        ->pressAndWaitFor('Approved')
+        ->assertSee('Page 1 of 1')
+        ->assertSeeIn('[data-test="selection-summary"]', 'Select all visible translations')
+        ->assertNoJavaScriptErrors();
+});
+
 it('renders group tooltips outside the scroll container and inside the viewport', function (): void {
     VoxTranslationFactory::new()->withValues(['en' => 'Tooltip example'])->create([
         'group' => 'json', 'key' => 'Tooltip example', 'is_frontend' => true,

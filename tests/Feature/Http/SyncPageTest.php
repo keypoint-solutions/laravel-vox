@@ -14,6 +14,7 @@ use KeypointSolutions\LaravelVox\Support\VoxSettingsRepository;
 use KeypointSolutions\LaravelVox\Tests\Support\LocaleProvisionTranslationDriver;
 use KeypointSolutions\LaravelVox\Translation\Files\TranslationFileRepository;
 use KeypointSolutions\LaravelVox\Translation\Files\TranslationFileWriter;
+use KeypointSolutions\LaravelVox\Translation\Locales\LocaleProvisioner;
 use KeypointSolutions\LaravelVox\Translation\Publishing\TranslationPublisher;
 use KeypointSolutions\LaravelVox\Translation\Sync\TranslationDatabaseSynchronizer;
 
@@ -135,54 +136,74 @@ it('provisions a new locale from every source-locale translation family', functi
         ->toBeTrue();
 });
 
-it('adds the locale with completed AI translations and flags the rest when the provider fails part-way', function (): void {
-    config()->set('vox.translate.driver', 'openai');
-    config()->set('vox.translate.providers.openai.api_key', 'test-key');
-    $files = new TranslationFileRepository(new TranslationFileWriter);
-    $files->saveGroup('en', 'messages', ['first' => 'First', 'second' => 'Second', 'third' => 'Third']);
-    Http::fakeSequence()
-        ->push(['output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => '{"1": "Primul"}']]]]])
-        ->push(['error' => ['message' => 'You exceeded your current quota.']], 429);
-
-    $this->from('/vox/sync')
-        ->post('/vox/sync/locales', ['locale' => 'ro', 'auto_translate' => true])
-        ->assertRedirect('/vox/sync')
-        ->assertInertiaFlash(
-            'success',
-            'Added Romanian (ro) and AI translated 1 of 3 values, then stopped: '
-                .'OpenAI request failed (HTTP 429): You exceeded your current quota. The remaining values are marked for translation. Not listed in vox.translate.locales, so it is not served at runtime. Add it there to publish it.'
-        );
-
-    expect($files->loadGroup('ro', 'messages'))->toBe(['first' => 'Primul', 'second' => '🚩Second', 'third' => '🚩Third']);
-    Http::assertSentCount(2);
-});
-
-it('can AI translate a newly provisioned locale before synchronizing it', function (): void {
+it('adds the locale without calling AI and hands translation to the page', function (): void {
     config()->set('vox.translate.driver', LocaleProvisionTranslationDriver::class);
     $files = new TranslationFileRepository(new TranslationFileWriter);
     $files->saveGroup('en', 'messages', ['greeting' => 'Hello :name']);
     $files->saveJson('en', ['Welcome' => 'Welcome']);
+    Http::fake();
 
     $this->from('/vox/sync')
-        ->post('/vox/sync/locales', [
-            'locale' => 'ro',
-            'auto_translate' => true,
-        ])
+        ->post('/vox/sync/locales', ['locale' => 'ro', 'auto_translate' => true])
         ->assertRedirect('/vox/sync')
+        ->assertInertiaFlash('translate_locale', 'ro')
         ->assertInertiaFlash(
             'success',
-            'Added Romanian (ro) and AI translated 2 values. The new file values are live and available in Manage. Not listed in vox.translate.locales, so it is not served at runtime. Add it there to publish it.'
+            'Added Romanian (ro) with 2 values marked for translation. AI translation runs from this page and saves drafts for review. Not listed in vox.translate.locales, so it is not served at runtime. Add it there to publish it.'
         );
 
-    expect($files->loadGroup('ro', 'messages'))
-        ->toBe(['greeting' => 'ro: Hello :name'])
-        ->and($files->loadJson('ro'))->toBe(['Welcome' => 'ro: Welcome'])
-        ->and(VoxTranslation::query()
-            ->where('group', 'messages')
-            ->where('key', 'greeting')
-            ->firstOrFail()
-            ->status)
-        ->toBe('approved');
+    expect($files->loadGroup('ro', 'messages'))->toBe(['greeting' => '🚩Hello :name'])
+        ->and($files->loadJson('ro'))->toBe(['Welcome' => '🚩Welcome']);
+
+    $this->from('/vox/sync')
+        ->post('/vox/manage/translations/translate-locale', ['locale' => 'ro'])
+        ->assertRedirect('/vox/sync')
+        ->assertInertiaFlash('locale_translation.translated', 2)
+        ->assertInertiaFlash('locale_translation.next_after_id', null);
+
+    $draft = VoxTranslation::query()->where('group', 'messages')->where('key', 'greeting')->firstOrFail()
+        ->values()->where('locale', 'ro')->firstOrFail();
+
+    expect($draft->value)->toBe('ro: Hello :name')
+        ->and($draft->is_approved)->toBeFalse()
+        ->and($files->loadGroup('ro', 'messages'))->toBe(['greeting' => '🚩Hello :name']);
+    Http::assertNothingSent();
+});
+
+it('records only the new locale when the database already knows every key', function (): void {
+    $files = app(TranslationFileRepository::class);
+    $files->saveGroup('en', 'messages', ['greeting' => 'Hello', 'farewell' => 'Goodbye']);
+    $files->saveGroup('fr', 'messages', ['greeting' => 'Bonjour', 'farewell' => 'Au revoir']);
+    app(TranslationDatabaseSynchronizer::class)->sync();
+    $greeting = VoxTranslation::query()->where('key', 'greeting')->firstOrFail();
+    $updatedAt = $greeting->updated_at;
+    $files->saveGroup('fr', 'messages', ['greeting' => 'Changed outside Vox', 'farewell' => 'Au revoir']);
+
+    $this->from('/vox/sync')->post('/vox/sync/locales', ['locale' => 'da'])->assertSessionHasNoErrors();
+
+    $danish = $greeting->values()->where('locale', 'da')->firstOrFail();
+
+    expect($danish->value)->toBe('🚩Hello')
+        ->and($danish->file_value)->toBe('🚩Hello')
+        ->and($danish->is_approved)->toBeTrue()
+        ->and($danish->is_pending_publish)->toBeFalse()
+        ->and($greeting->fresh()->status)->toBe('approved')
+        ->and($greeting->fresh()->updated_at->equalTo($updatedAt))->toBeTrue()
+        ->and($greeting->values()->where('locale', 'fr')->value('file_value'))->toBe('Bonjour')
+        ->and(VoxAudit::query()->where('action', 'locale-provisioned')->where('context->full_sync', false)->exists())->toBeTrue();
+});
+
+it('falls back to a full sync when the files hold keys the database does not know', function (): void {
+    $files = app(TranslationFileRepository::class);
+    $files->saveGroup('en', 'messages', ['greeting' => 'Hello']);
+    app(TranslationDatabaseSynchronizer::class)->sync();
+    $files->saveGroup('en', 'messages', ['greeting' => 'Hello', 'added_later' => 'Added later']);
+
+    $this->from('/vox/sync')->post('/vox/sync/locales', ['locale' => 'da'])->assertSessionHasNoErrors();
+
+    expect(VoxTranslation::query()->where('key', 'added_later')->firstOrFail()->values()->where('locale', 'da')->value('value'))
+        ->toBe('🚩Added later')
+        ->and(VoxAudit::query()->where('action', 'locale-provisioned')->where('context->full_sync', true)->exists())->toBeTrue();
 });
 
 it('warns about undeclared and unprovisioned locales and provisions a declared locale', function (): void {
@@ -432,7 +453,7 @@ it('does not send unusable source values to AI when provisioning a locale', func
     config()->set('vox.translate.driver', LocaleProvisionTranslationDriver::class);
     $files = new TranslationFileRepository(new TranslationFileWriter);
     $files->saveGroup('en', 'messages', ['empty' => '', 'flagged' => '🚩source', 'snake_key' => 'snake_key', 'valid' => 'Hello']);
-    $this->post('/vox/sync/locales', ['locale' => 'ro', 'auto_translate' => true])->assertSessionHasNoErrors();
+    app(LocaleProvisioner::class)->provision('ro', true);
     expect($files->loadGroup('ro', 'messages'))->toBe([
         'empty' => '', 'flagged' => '🚩source', 'snake_key' => '🚩snake_key', 'valid' => 'ro: Hello',
     ]);

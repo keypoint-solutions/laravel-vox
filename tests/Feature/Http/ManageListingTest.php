@@ -246,3 +246,21 @@ it('hides custom wording options when retention is off', function (bool $retains
     'retention off' => [false],
     'retention on' => [true],
 ]);
+
+it('lists the ids of every translation matching the filters only when the page asks for them', function (): void {
+    seedManageTranslations();
+    $matching = VoxTranslation::query()->whereIn('key', ['welcome', 'Welcome JSON'])->pluck('id')->sort()->values()->all();
+
+    $page = $this->get('/vox/manage?search=Welcome&per_page=25')->assertOk()->inertiaPage();
+
+    expect($page['props'])->not->toHaveKey('matchingIds');
+
+    $ids = $this->get('/vox/manage?search=Welcome&per_page=25', [
+        'X-Inertia' => 'true',
+        'X-Inertia-Version' => $page['version'],
+        'X-Inertia-Partial-Component' => 'Manage',
+        'X-Inertia-Partial-Data' => 'matchingIds',
+    ])->assertOk()->json('props.matchingIds');
+
+    expect(collect($ids)->sort()->values()->all())->toBe($matching);
+});

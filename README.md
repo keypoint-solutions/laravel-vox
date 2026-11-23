@@ -156,19 +156,24 @@ VOX_RETAIN_CUSTOM_WORDING=true
 
 The setting is `vox.publishing.retain_custom_wording`. Rebuild Laravel's configuration cache after changing it if configuration is cached.
 
-### Memory limit
+### Memory and time limits
 
-Before mutation operations such as sync, deploy, publish, and checkpoint restoration, Vox raises the current PHP process's memory limit to at least `256M`. Higher or unlimited limits are preserved. This is a minimum PHP limit, not a guarantee that every dataset fits within 256 MB.
+Vox does not rely on the host application's PHP limits. Before dashboard pages, write operations such as sync, deploy, publish and checkpoint restoration, and every `vox:` command, it raises the current PHP process's memory limit to at least `256M` and its execution time to at least `300` seconds. Higher or unlimited limits are preserved. These are minimum PHP limits, not a guarantee that every dataset fits within them.
 
-Configure the minimum through `VOX_MEMORY_LIMIT` or `vox.memory_limit`:
+Configure the minimums through `VOX_MEMORY_LIMIT` and `VOX_TIME_LIMIT`, or `vox.memory_limit` and `vox.time_limit`:
 
 ```dotenv
 VOX_MEMORY_LIMIT=256M
+VOX_TIME_LIMIT=300
 ```
 
-Use a larger value such as `512M` when needed. Set `VOX_MEMORY_LIMIT=null` (unquoted), or set `vox.memory_limit` to PHP `null`, to leave memory management to PHP. Rebuild Laravel's configuration cache after changing the setting if configuration is cached.
+Use larger values such as `512M` or `600` when needed; `VOX_TIME_LIMIT=0` removes the time limit. Set either to `null` (unquoted), or set the config value to PHP `null`, to leave that limit to PHP. Rebuild Laravel's configuration cache after changing a setting if configuration is cached.
 
-The increase remains in effect for the current process and does not modify `php.ini`. If the server prevents the requested increase, Vox stops with a configuration error.
+A web server or proxy timeout in front of PHP, such as nginx's `fastcgi_read_timeout`, is outside Vox's control. Long AI work is therefore split into short requests driven by the page.
+
+If a request is ended by a PHP limit while it is changing translations, Vox puts the language files back as they were, matching the database, which rolls back on its own.
+
+The increases remain in effect for the current process and do not modify `php.ini`. If the server prevents the requested memory increase, write operations stop with a configuration error.
 
 ### Translation options
 
@@ -360,7 +365,8 @@ Then use `/vox/manage` and `/vox/sync` to review, and `/vox/publish` to publish 
 
 - **First import:** existing file values become approved default wording.
 - **Manual/AI edits:** saved as drafts until approved. Approval is per locale.
-- **AI translate missing:** in the key editor it fills fields that are empty or marker-prefixed; for selected rows it fills absent or marker-prefixed saved values and leaves deliberately blank ones alone. The **AI translate a locale** button in the page header does the same for every key in one locale, in batches with progress and **Stop**, skipping keys that follow the default language. All of these skip unusable base wording and save drafts for review. **AI retranslate** replaces selected target wording.
+- **AI translate missing:** in the key editor it fills fields that are empty or marker-prefixed; for selected rows it fills absent or marker-prefixed saved values and leaves deliberately blank ones alone. The **AI translate a locale** button in the page header does the same for every key in one locale, in batches with progress and **Stop**, skipping keys that follow the default language. All of these skip unusable base wording and save drafts for review. **AI retranslate** replaces selected target wording. A reply written in the wrong script for its language, such as Latin text for Arabic or Greek, is asked for again.
+- **Selection:** checked rows stay selected while you move between pages; changing a filter, group or search clears them. **Select all N matching** selects every row of the current filter, so a whole locale's drafts can be approved at once. Deleting keys is reviewed one page at a time.
 - **Empty filter:** separates keys with empty/missing default wording from actionable missing translations.
 - **Publish:** writes approved usable changes, refreshes previously published wording, and applies pending deletions. Other locales and unapproved drafts do not block publication.
 - **Use default wording:** puts one locale's default wording back live in place of its custom wording, while preserving its draft. It is unavailable when the key has no usable default, for example a key created in Vox or a default that is still a missing-translation placeholder.
@@ -392,7 +398,7 @@ Manage can create concrete keys covered by dynamic/retention patterns. The defau
 
 Delete any key from Manage, then Publish to remove all its locale values. Cancel pending deletion before publishing to keep it. Empty files are deleted, and failed file operations roll back. Rediscovery can recreate the key, **but cannot recover its deleted wording**. Deletion does not remove retention rules. The migration from older versions converts ignored keys to pending deletion without publishing them.
 
-In Sync, **Application languages** (or `php artisan vox:add-locale`) creates a locale from the configured base locale, including nested PHP groups and vendor JSON. In `configured` or `callback` mode, a language added here that the application does not declare is marked with a warning: it is managed by Vox but not served at runtime until it is declared. A declared language without language files is marked too; click its warning to add it. Without AI, nonempty source wording receives the missing marker. Optional AI skips unusable sources. These generated files become live default wording immediately; this is different from Manage's AI draft workflow.
+In Sync, **Application languages** (or `php artisan vox:add-locale`) creates a locale from the configured base locale, including nested PHP groups and vendor JSON. In `configured` or `callback` mode, a language added here that the application does not declare is marked with a warning: it is managed by Vox but not served at runtime until it is declared. A declared language without language files is marked too; click its warning to add it. Nonempty source wording receives the missing marker, and these generated files become live default wording immediately. Adding a language records only that language's values, so it stays quick however many languages exist; it falls back to a full sync when the files hold keys the database does not know yet. With **Translate with AI now**, the page then translates the new language in short requests with progress and **Stop**, saving drafts for review like Manage's **AI translate a locale**: approve them and publish to make them live. `vox:add-locale --translate` still writes its translations straight into the new files.
 
 To remove a language added through Vox, open **Sync → Application languages**, click its trash icon, then confirm **Remove language**. No typing is required; **Cancel** leaves it unchanged. Removal takes effect immediately without Publish and deletes that language's PHP/JSON files (including vendor translations), runtime catalogue, saved translations and drafts, fallback rules, and sync review data. Other languages and shared translation keys remain intact. Failed removals roll back, and the automatic checkpoint can restore the removed language while that checkpoint is retained.
 

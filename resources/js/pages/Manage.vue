@@ -68,11 +68,24 @@
         { value: 'approved', label: 'Approved' },
     ]);
 
+    /** Keys per bulk AI translation request, matching the limit the endpoint accepts. */
+    const BULK_TRANSLATE_REQUEST_SIZE = 100;
+
     const selectedIds = ref<number[]>([]);
-    const { perPage, selectedGroup, search, status, sort, applyFilters, selectGroup, clearSearch, clearFilters } =
-        useManageFilters(translations.value.per_page ?? 25, () => {
-            selectedIds.value = [];
-        });
+    const {
+        perPage,
+        selectedGroup,
+        search,
+        status,
+        sort,
+        applyFilters,
+        goToPage,
+        selectGroup,
+        clearSearch,
+        clearFilters,
+    } = useManageFilters(translations.value.per_page ?? 25, () => {
+        selectedIds.value = [];
+    });
 
     const filtersElement = ref<HTMLElement | null>(null);
     const { isCompactMode } = useCompactHeader(filtersElement);
@@ -82,6 +95,7 @@
     const isTranslatingLocale = ref(false);
     const isBulkUpdating = ref(false);
     const isBulkTranslating = ref(false);
+    const isSelectingAll = ref(false);
     const bulkTranslationProgress = ref({ done: 0, total: 0 });
     const cleanupRows = ref<TranslationItem[]>([]);
     const cleanupAction = ref<CleanupAction>('delete');
@@ -98,6 +112,27 @@
             translations.value.data.length > 0 &&
             translations.value.data.every((translation) => selectedIds.value.includes(translation.id))
     );
+    const selectedElsewhere = computed(() => {
+        const visibleIds = new Set(translations.value.data.map((translation) => translation.id));
+
+        return selectedIds.value.filter((id) => !visibleIds.has(id)).length;
+    });
+    const canSelectAllMatching = computed(
+        () => allVisibleSelected.value && selectedIds.value.length < pagination.value.total
+    );
+    const selectionLabel = computed(() => {
+        if (selectedIds.value.length === 0) {
+            return 'Select all visible translations';
+        }
+
+        if (selectedElsewhere.value === 0) {
+            return `${selectedIds.value.length} selected`;
+        }
+
+        return selectedIds.value.length >= pagination.value.total
+            ? `${selectedIds.value.length} selected across all pages`
+            : `${selectedIds.value.length} selected, ${selectedElsewhere.value} on other pages`;
+    });
 
     // Keep the open edit panel pointed at the refreshed row after the listing reloads.
     watch(
@@ -131,6 +166,20 @@
         }
 
         selectedIds.value = selectedIds.value.filter((id) => !visibleIds.includes(id));
+    }
+
+    function selectAllMatching(): void {
+        isSelectingAll.value = true;
+
+        router.reload({
+            only: ['matchingIds'],
+            onSuccess: (successPage) => {
+                selectedIds.value = (successPage.props.matchingIds as number[] | undefined) ?? selectedIds.value;
+            },
+            onFinish: () => {
+                isSelectingAll.value = false;
+            },
+        });
     }
 
     function reviewCleanup(action: CleanupAction, rows?: TranslationItem[]): void {
@@ -191,13 +240,17 @@
 
         isBulkTranslating.value = true;
         bulkTranslationProgress.value = { done: 0, total: selectedIds.value.length };
-        translateBulkBatch(selectedIds.value, { translations: 0, values: 0 });
+        translateBulkBatch([...selectedIds.value], { translations: 0, values: 0 });
     }
 
     /**
-     * Each request stops once its time budget is spent and returns the ids it did not reach, which are sent again.
+     * Send the selection in requests of at most BULK_TRANSLATE_REQUEST_SIZE keys. Each request stops once its time
+     * budget is spent and returns the ids it did not reach, which go back to the front of the queue.
      */
-    function translateBulkBatch(ids: number[], totals: { translations: number; values: number }): void {
+    function translateBulkBatch(queue: number[], totals: { translations: number; values: number }): void {
+        const ids = queue.slice(0, BULK_TRANSLATE_REQUEST_SIZE);
+        const waiting = queue.slice(BULK_TRANSLATE_REQUEST_SIZE);
+
         router.post(
             voxRoutes.value?.manage_translation_bulk_translate ?? '',
             { ids },
@@ -221,14 +274,15 @@
                         translations: totals.translations + batch.translations,
                         values: totals.values + batch.values,
                     };
+                    const remaining = [...batch.remaining_ids, ...waiting];
 
                     bulkTranslationProgress.value.done = Math.max(
                         0,
-                        bulkTranslationProgress.value.total - batch.remaining_ids.length
+                        bulkTranslationProgress.value.total - remaining.length
                     );
 
-                    if (batch.failure === null && batch.remaining_ids.length > 0) {
-                        translateBulkBatch(batch.remaining_ids, updatedTotals);
+                    if (batch.failure === null && remaining.length > 0) {
+                        translateBulkBatch(remaining, updatedTotals);
                     } else {
                         finishBulkTranslation(updatedTotals, batch.failure);
                     }
@@ -426,9 +480,9 @@
                 <section class="bg-card rounded-xl border">
                     <div
                         v-if="translations.data.length > 0"
-                        class="bg-muted/20 flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                        class="bg-muted/20 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"
                     >
-                        <div class="flex items-center gap-2">
+                        <div class="flex shrink-0 items-center gap-2 whitespace-nowrap">
                             <span @click.stop>
                                 <Checkbox
                                     aria-label="Select all visible translations"
@@ -436,24 +490,48 @@
                                     @update:model-value="selectAllVisible"
                                 />
                             </span>
-                            <span class="text-muted-foreground text-xs">
-                                {{
-                                    selectedIds.length > 0
-                                        ? `${selectedIds.length} selected`
-                                        : 'Select all visible translations'
-                                }}
+                            <span
+                                class="text-muted-foreground text-xs"
+                                data-test="selection-summary"
+                            >
+                                {{ selectionLabel }}
                             </span>
+                            <Button
+                                v-if="canSelectAllMatching"
+                                data-test="select-all-matching"
+                                class="h-auto px-1 text-xs"
+                                :disabled="isSelectingAll"
+                                size="sm"
+                                variant="link"
+                                @click="selectAllMatching"
+                            >
+                                {{ isSelectingAll ? 'Selecting…' : `Select all ${pagination.total} matching` }}
+                            </Button>
+                            <Button
+                                v-if="selectedIds.length > 0"
+                                data-test="clear-selection"
+                                class="h-auto px-1 text-xs"
+                                :disabled="isBulkUpdating || isBulkTranslating"
+                                size="sm"
+                                variant="link"
+                                @click="selectedIds = []"
+                            >
+                                Clear
+                            </Button>
                         </div>
                         <div
                             v-if="selectedIds.length > 0"
                             class="flex flex-wrap items-center gap-2"
                         >
                             <Button
+                                data-test="bulk-delete-keys"
+                                :disabled="selectedElsewhere > 0"
                                 variant="outline"
                                 @click="reviewCleanup('delete')"
                                 >Delete keys</Button
                             >
                             <Button
+                                :disabled="selectedElsewhere > 0"
                                 variant="outline"
                                 @click="reviewCleanup('restore')"
                                 >Cancel deletion</Button
@@ -490,6 +568,14 @@
                             </Button>
                         </div>
                     </div>
+                    <p
+                        v-if="selectedElsewhere > 0 && translations.data.length > 0"
+                        class="text-muted-foreground border-b px-4 py-2 text-xs"
+                        data-test="page-scoped-cleanup-hint"
+                    >
+                        Deleting keys is reviewed one page at a time: clear the selection, then select rows on this
+                        page. Approval and AI translation apply to the whole selection.
+                    </p>
                     <div
                         v-if="isBulkTranslating"
                         class="bg-muted h-1 overflow-hidden"
@@ -556,14 +642,14 @@
                         </p>
                         <PageSizeSelect
                             v-model="perPage"
-                            @update:model-value="applyFilters(1)"
+                            @update:model-value="applyFilters(1, true)"
                         />
                         <div class="flex items-center gap-1">
                             <PaginationNav
                                 :current-page="pagination.current_page"
                                 :last-page="pagination.last_page"
                                 button-class="size-8"
-                                @change="applyFilters"
+                                @change="goToPage"
                             />
                         </div>
                     </div>

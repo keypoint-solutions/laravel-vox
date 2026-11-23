@@ -43,9 +43,17 @@ class ManageController
 
         $totalTranslations = VoxTranslation::query()->count();
 
-        return Inertia::render('Manage', [
+        return $this->dynamicKeys->memoized(fn (): Response => Inertia::render('Manage', [
             'groups' => $this->loadGroups($filters['status'], $locales, $lastSyncBoundary),
             'translations' => $this->loadTranslations($request, $filters, $locales, $lastSyncBoundary),
+            'matchingIds' => Inertia::optional(fn (): array => $this->translations
+                ->build($filters, $locales, $lastSyncBoundary)
+                ->setEagerLoads([])
+                ->reorder()
+                ->toBase()
+                ->pluck('id')
+                ->map(fn (mixed $id): int => (int) $id)
+                ->all()),
             'locales' => $locales,
             'baseLocale' => $baseLocale,
             'fallbackRules' => app(TranslationFallbackRules::class)->all(),
@@ -62,7 +70,7 @@ class ManageController
                 fn (array $entry): bool => str_contains($entry['pattern'], '*')
                     && $entry['mode'] === 'open'
             )),
-        ]);
+        ]));
     }
 
     /**

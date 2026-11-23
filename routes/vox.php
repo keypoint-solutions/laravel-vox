@@ -25,6 +25,7 @@ use KeypointSolutions\LaravelVox\Http\Controllers\TranslationCleanupController;
 use KeypointSolutions\LaravelVox\Http\Controllers\TranslationRuleController;
 use KeypointSolutions\LaravelVox\Http\Controllers\UseApplicationTranslationController;
 use KeypointSolutions\LaravelVox\Http\Middleware\Authorize;
+use KeypointSolutions\LaravelVox\Http\Middleware\EnsureVoxRuntimeLimits;
 use KeypointSolutions\LaravelVox\Http\Middleware\SerializeVoxWrites;
 
 $configMiddleware = config('vox.system.middleware', []);
@@ -32,10 +33,10 @@ $configMiddleware = config('vox.system.middleware', []);
 require __DIR__.'/translations.php';
 
 Route::post('/sync', SyncController::class)
-    ->middleware(config('vox.sync.middleware', []))
+    ->middleware([...config('vox.sync.middleware', []), EnsureVoxRuntimeLimits::class])
     ->name('sync.remote');
 
-Route::middleware([...$configMiddleware, SerializeVoxWrites::class])
+Route::middleware([...$configMiddleware, EnsureVoxRuntimeLimits::class, SerializeVoxWrites::class])
     ->group(function (): void {
         Route::get('/', DashboardController::class)->name('dashboard');
 

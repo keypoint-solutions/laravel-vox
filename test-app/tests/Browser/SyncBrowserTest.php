@@ -7,8 +7,10 @@ use KeypointSolutions\LaravelVox\Database\Factories\VoxTranslationFactory;
 use KeypointSolutions\LaravelVox\Models\VoxAudit;
 use KeypointSolutions\LaravelVox\Models\VoxEnvironment;
 use KeypointSolutions\LaravelVox\Models\VoxTranslation;
+use KeypointSolutions\LaravelVox\Models\VoxTranslationValue;
 use KeypointSolutions\LaravelVox\Translation\Locales\LocaleProvisioner;
 use KeypointSolutions\LaravelVox\Translation\Remote\RemoteReconciliation;
+use Tests\Support\BrowserTranslationDriver;
 
 beforeEach(function (): void {
     config()->set('vox.translate.locales.mode', 'configured');
@@ -56,6 +58,27 @@ it('provisions a new application language from the source locale', function (): 
     expect(File::isFile(lang_path('de/frontend.php')))->toBeTrue()
         ->and((require lang_path('de/frontend.php'))['Regular translation'])
         ->toStartWith('🚩');
+});
+
+it('adds a language and then AI translates it from the page as drafts', function (): void {
+    config()->set('vox.translate.driver', BrowserTranslationDriver::class);
+
+    visit('/vox/sync')
+        ->fill('[data-test="sync-locale-code"]', 'de')
+        ->check('[data-test="sync-locale-auto-translate"]')
+        ->pressAndWaitFor('Add language')
+        ->waitForText('saved them as drafts. Review and approve them in Manage, then publish.')
+        ->assertSee('German · de')
+        ->assertNoJavaScriptErrors();
+
+    $drafts = VoxTranslationValue::query()->where('locale', 'de')->where('value', 'like', 'AI de: %');
+
+    expect((require lang_path('de/frontend.php'))['Regular translation'])->toStartWith('🚩')
+        ->and($drafts->count())->toBeGreaterThan(0)
+        ->and($drafts->where('is_approved', true)->exists())->toBeFalse()
+        ->and(VoxTranslationValue::query()->where('locale', 'de')->where('value', 'like', '🚩%')
+            ->whereHas('translation', fn ($query) => $query->where('group', 'frontend')->where('key', 'Regular translation'))
+            ->exists())->toBeFalse();
 });
 
 it('confirms language removal without typing and supports cancellation', function (): void {

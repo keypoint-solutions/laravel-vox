@@ -18,6 +18,8 @@
         open: boolean;
         locales: string[];
         route: string | undefined;
+        /** Start translating this locale as soon as the panel opens. */
+        autoStartLocale?: string | null;
     }>();
 
     const emit = defineEmits<{
@@ -45,6 +47,11 @@
                 total.value = null;
                 translated.value = 0;
                 error.value = '';
+
+                if (props.autoStartLocale && props.locales.includes(props.autoStartLocale)) {
+                    locale.value = props.autoStartLocale;
+                    start();
+                }
             }
         }
     );

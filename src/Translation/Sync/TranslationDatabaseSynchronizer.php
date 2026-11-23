@@ -33,6 +33,43 @@ class TranslationDatabaseSynchronizer
         );
     }
 
+    /**
+     * Record a newly created locale's file values and refresh the runtime bundles, without scanning the source code
+     * or re-reading the other locales. Falls back to a full sync when the database does not know every key yet.
+     *
+     * @return int|null The number of values recorded, or null when a full sync ran instead.
+     */
+    public function importLocale(string $locale): ?int
+    {
+        return app(VoxMutationLock::class)->run(
+            fn (): ?int => app(TranslationFileTransaction::class)->run(
+                fn (): ?int => VoxConfig::connection()->transaction(function () use ($locale): ?int {
+                    $imported = (new TranslationSyncer($this->files, $this->dynamicKeys))->importLocale($locale);
+
+                    if ($imported === null) {
+                        $this->sync();
+
+                        return null;
+                    }
+
+                    if (config('vox.frontend.runtime.enabled', false)) {
+                        $this->frontendArtifacts->publish();
+                    }
+
+                    return $imported;
+                })
+            )
+        );
+    }
+
+    /**
+     * Whether syncing the locale's files would discover no new keys.
+     */
+    public function coversLocale(string $locale): bool
+    {
+        return (new TranslationSyncer($this->files, $this->dynamicKeys))->coversLocale($locale);
+    }
+
     private function syncUsing(bool $updateLanguageFiles, bool $deployment, ?TranslationFileRepository $sourceFiles): SyncResult
     {
         $scan = $this->preparation->prepare();

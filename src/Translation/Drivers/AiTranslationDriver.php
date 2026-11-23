@@ -4,6 +4,7 @@ namespace KeypointSolutions\LaravelVox\Translation\Drivers;
 
 use KeypointSolutions\LaravelVox\Ai\LaravelPlaceholderProtector;
 use KeypointSolutions\LaravelVox\Ai\TranslationPromptBuilder;
+use KeypointSolutions\LaravelVox\Ai\TranslationScriptGuard;
 use RuntimeException;
 use Throwable;
 
@@ -26,9 +27,26 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
     abstract protected function providerName(): string;
 
     /**
+     * Translate one text. A reply in the wrong writing system for the target locale is asked for once more; the
+     * second reply is kept either way, since some wording legitimately stays in the source script.
+     *
      * @param  array<string, mixed>  $context
      */
     public function translate(string $text, string $sourceLocale, string $targetLocale, array $context = []): string
+    {
+        $translation = $this->requestTranslation($text, $sourceLocale, $targetLocale, $context);
+
+        if (app(TranslationScriptGuard::class)->isWrongScript($targetLocale, $text, $translation)) {
+            return $this->requestTranslation($text, $sourceLocale, $targetLocale, $context, true);
+        }
+
+        return $translation;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function requestTranslation(string $text, string $sourceLocale, string $targetLocale, array $context, bool $insistOnLanguage = false): string
     {
         [$protectedText, $placeholders] = $this->placeholderProtector->protect($text);
         $systemPrompt = $this->promptBuilder->build(
@@ -36,6 +54,7 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
             $sourceLocale,
             $targetLocale,
             $context,
+            $insistOnLanguage,
         );
 
         if ($placeholders !== []) {
@@ -57,7 +76,11 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
 
     /**
      * Translate the items in one request. An item the reply leaves out or garbles, such as one with a broken
-     * placeholder, is retried on its own; once such a retry fails, later garbled items are left out.
+     * placeholder or text in the wrong writing system, is retried on its own; once such a retry fails, later garbled
+     * items are left out.
+     *
+     * A batch with several target locales carries the locale code in each ID, so every translation is written next
+     * to the language it belongs to.
      *
      * @param  array<array-key, array{text: string, target: string, context?: array<string, mixed>}>  $items
      * @return array<array-key, string|Throwable>
@@ -65,14 +88,17 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
     public function translateMany(array $items, string $sourceLocale): array
     {
         $keys = array_keys($items);
+        $mixedTargets = count(array_unique(array_column($items, 'target'))) > 1;
+        $ids = [];
         $input = [];
         $placeholders = [];
 
         foreach (array_values($items) as $index => $item) {
-            [$protectedText, $placeholders[$index + 1]] = $this->placeholderProtector->protect($item['text']);
-            $input[$index + 1] = array_filter([
+            $ids[$index] = $mixedTargets ? ($index + 1).'-'.$item['target'] : (string) ($index + 1);
+            [$protectedText, $placeholders[$index]] = $this->placeholderProtector->protect($item['text']);
+            $input[$ids[$index]] = array_filter([
                 'text' => $protectedText,
-                'target' => $item['target'],
+                'target' => $this->promptBuilder->language($item['target']),
                 'context' => $this->promptBuilder->contextLine($item['context'] ?? []),
             ], fn (?string $value): bool => $value !== null);
         }
@@ -87,27 +113,34 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
             $instructions .= "\nLaravel placeholders are represented by __LARAVEL_PLACEHOLDER_n__ tokens. Preserve every token exactly.";
         }
 
-        $reply = json_decode($this->stripCodeFence($this->complete(
+        $reply = $this->translationsById($this->complete(
             $instructions,
             json_encode((object) $input, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-        ) ?? ''), true);
+        ), $ids);
+        $scripts = app(TranslationScriptGuard::class);
         $results = [];
         $retryFailed = false;
 
         foreach ($keys as $index => $key) {
             $item = $items[$key];
-            $translation = is_array($reply) ? ($reply[$index + 1] ?? null) : null;
+            $translation = $reply[$ids[$index]] ?? null;
 
             try {
                 if (! is_string($translation) || trim($translation) === '') {
                     throw new RuntimeException($this->providerName().' response did not contain a translation.');
                 }
 
-                $results[$key] = $this->placeholderProtector->restoreAndValidate(
+                $translation = $this->placeholderProtector->restoreAndValidate(
                     $item['text'],
                     trim($translation),
-                    $placeholders[$index + 1],
+                    $placeholders[$index],
                 );
+
+                if ($scripts->isWrongScript($item['target'], $item['text'], $translation)) {
+                    throw new RuntimeException($this->providerName().' returned a translation in the wrong language.');
+                }
+
+                $results[$key] = $translation;
             } catch (RuntimeException) {
                 if ($retryFailed) {
                     continue;
@@ -123,6 +156,38 @@ abstract class AiTranslationDriver implements BatchTranslationDriver, Translatio
         }
 
         return $results;
+    }
+
+    /**
+     * Read a batch reply as translations keyed by the requested IDs. A reply that cannot be matched to them with
+     * certainty is refused rather than guessed at, because a guess puts wording under the wrong key or language.
+     *
+     * @param  array<int, string>  $ids
+     * @return array<string, mixed>
+     */
+    private function translationsById(?string $reply, array $ids): array
+    {
+        $decoded = json_decode($this->stripCodeFence($reply ?? ''), true);
+
+        if (! is_array($decoded) || $decoded === []) {
+            return [];
+        }
+
+        if (array_is_list($decoded)) {
+            if (count($decoded) !== count($ids)) {
+                throw new RuntimeException($this->providerName().' returned a batch that does not match the requested items. Try again.');
+            }
+
+            return array_combine($ids, $decoded);
+        }
+
+        $translations = [];
+
+        foreach ($ids as $index => $id) {
+            $translations[$id] = $decoded[$id] ?? $decoded[$index + 1] ?? null;
+        }
+
+        return $translations;
     }
 
     /**

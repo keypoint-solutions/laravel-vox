@@ -3,6 +3,7 @@
 namespace KeypointSolutions\LaravelVox\Translation\Scanning;
 
 use BackedEnum;
+use Closure;
 use Illuminate\Support\Facades\File;
 use KeypointSolutions\LaravelVox\DynamicKeyProvider;
 use KeypointSolutions\LaravelVox\Support\VoxSettingsRepository;
@@ -17,7 +18,31 @@ class VoxDynamicKeyRegistry
      */
     private array $runtimeBindings = [];
 
+    /**
+     * @var array<int, array<string, mixed>>|null
+     */
+    private ?array $memoizedEntries = null;
+
+    private int $memoizeDepth = 0;
+
     public function __construct(private VoxSettingsRepository $settings) {}
+
+    /**
+     * Resolve the pattern entries once for the duration of the callback, for loops that match many keys. Settings
+     * and configuration changed inside the callback are not seen until it returns.
+     */
+    public function memoized(Closure $callback): mixed
+    {
+        $this->memoizeDepth++;
+
+        try {
+            return $callback();
+        } finally {
+            if (--$this->memoizeDepth === 0) {
+                $this->memoizedEntries = null;
+            }
+        }
+    }
 
     /**
      * @param  iterable<int, mixed>|callable|string  $source
@@ -31,6 +56,7 @@ class VoxDynamicKeyRegistry
         }
 
         $this->runtimeBindings[$pattern] = $source;
+        $this->memoizedEntries = null;
     }
 
     /**
@@ -53,6 +79,18 @@ class VoxDynamicKeyRegistry
      * }>
      */
     public function entries(): array
+    {
+        if ($this->memoizeDepth === 0) {
+            return $this->resolveEntries();
+        }
+
+        return $this->memoizedEntries ??= $this->resolveEntries();
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function resolveEntries(): array
     {
         $entries = [];
 
@@ -256,6 +294,7 @@ class VoxDynamicKeyRegistry
             ['patterns' => array_values($patterns)],
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
         )."\n");
+        $this->memoizedEntries = null;
     }
 
     /**

@@ -22,19 +22,35 @@ class CheckpointController
         return Inertia::render('Checkpoints', [
             'available' => $available,
             'checkpoints' => $available ? VoxConfig::connection()
-                ->table('vox_checkpoints')->latest('id')->paginate(25)->through(function ($checkpoint): array {
-                    $changes = json_decode($checkpoint->changes, true, flags: JSON_THROW_ON_ERROR);
-
+                ->table('vox_checkpoints')->latest('id')->paginate(25, ['id', 'label', 'is_manual', 'created_at'])->through(function ($checkpoint): array {
                     return [
                         'id' => $checkpoint->id,
                         'label' => $checkpoint->label,
                         'is_manual' => (bool) $checkpoint->is_manual,
                         'created_at' => CarbonImmutable::parse($checkpoint->created_at)->toIso8601String(),
-                        'rows' => array_sum(array_map('count', $changes['rows'])),
-                        'files' => count($changes['files']),
+                        ...$this->changeCounts((int) $checkpoint->id),
                     ];
                 }) : null,
         ]);
+    }
+
+    /**
+     * A checkpoint's changes can be several megabytes, so they are read and released one checkpoint at a time.
+     *
+     * @return array{rows: int, files: int}
+     */
+    private function changeCounts(int $id): array
+    {
+        $changes = json_decode(
+            (string) VoxConfig::connection()->table('vox_checkpoints')->where('id', $id)->value('changes'),
+            true,
+            flags: JSON_THROW_ON_ERROR
+        );
+
+        return [
+            'rows' => array_sum(array_map('count', $changes['rows'])),
+            'files' => count($changes['files']),
+        ];
     }
 
     public function store(Request $request, TranslationCheckpoints $checkpoints): RedirectResponse

@@ -30,7 +30,7 @@ it('layers runtime guidance beneath the immutable translation instructions', fun
 
     $prompt = app(TranslationPromptBuilder::class)->build('Save', 'en', 'fr');
 
-    expect($prompt)->toStartWith('Translate from en to fr.')
+    expect($prompt)->toStartWith('Translate from English (en) to French (fr).')
         ->and($prompt)->toContain('only when it does not conflict with the requirements above')
         ->and($prompt)->toContain("BEGIN_ADDITIONAL_GUIDANCE\nUse formal French.\nEND_ADDITIONAL_GUIDANCE");
 });

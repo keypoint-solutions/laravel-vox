@@ -4,8 +4,10 @@ use KeypointSolutions\LaravelVox\Http\Middleware\Authorize;
 use KeypointSolutions\LaravelVox\Http\Middleware\HandleInertiaRequests;
 
 return [
-    /** Minimum PHP memory limit for Vox mutations; null keeps the existing limit. */
+    /** Minimum PHP memory limit for Vox pages, writes and commands; null keeps the existing limit. */
     'memory_limit' => env('VOX_MEMORY_LIMIT', '256M'),
+    /** Minimum PHP execution time in seconds for the same work; 0 is unlimited, null keeps the existing limit. */
+    'time_limit' => env('VOX_TIME_LIMIT', 300),
     'gui' => [
         'enabled' => env('VOX_GUI_ENABLED', true),
     ],

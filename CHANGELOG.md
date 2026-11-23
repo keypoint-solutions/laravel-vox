@@ -2,6 +2,19 @@
 
 Notable changes to Laravel Vox are documented here. See the [README](README.md) for installation, configuration, and command examples.
 
+## 1.4.0 — 2026-11-21
+
+- Stop relying on the application's PHP limits. Dashboard pages, write operations and every `vox:` command now raise the memory limit to at least `vox.memory_limit` (previously only writes did) and the execution time to at least the new `vox.time_limit` (`VOX_TIME_LIMIT`, 300 seconds by default; `0` is unlimited, `null` keeps PHP's limit).
+- Fix the Publish page running out of memory on large projects: it loaded every approved translation with all its values to count them. It now reads plain rows in chunks. The Checkpoints page no longer loads the full contents of 25 checkpoints at once.
+- Fix adding a language timing out on large projects. It scanned the source code and re-synchronized every language in one request; it now records only the new language's values and falls back to a full sync only when the files hold keys the database does not know. The **Use default language wording** option no longer runs a sync either when the database is up to date.
+- Sync's **Translate with AI now** no longer translates inside the add-language request. The language is added first, then the page translates it in short requests with progress and **Stop**, saving drafts for review. Approve and publish them to make them live. `vox:add-locale --translate` is unchanged.
+- When a request is ended by PHP's time or memory limit while changing translations, language files are put back as they were. Previously the database rolled back but the files stayed, which could leave a half-added language that could neither be used nor added again. Staging folders left in `storage/vox` by such a request are removed on the next write.
+- Fix AI batches that mix target languages putting a translation under the neighbouring language, for example German text saved as Arabic, when the model answered with a JSON list or zero-based IDs. Replies are now matched strictly to the requested items, and a reply that cannot be matched is refused.
+- Make wrong-language AI output less likely: prompts name the language ("Greek (el)") instead of the bare code, batches hold one target language wherever a language has several items, IDs of mixed batches carry the locale code, and a translation written in the wrong script for its language is requested again.
+- Keep the Manage selection while moving between pages, and add **Select all N matching** and **Clear**. Approval and **AI translate missing** work on selections of any size; deleting keys stays page by page.
+- `vox:publish` reports how many values and files it wrote and what it left out: drafts awaiting approval, values still flagged as missing and orphan keys. It says so when there was nothing to publish.
+- Speed up every sync: the values of a key are read in one query instead of one per language, and checkpoints hold their before-images in less memory.
+
 ## 1.3.2 — 2026-11-05
 
 - With custom wording retention off, the Manage **Custom wording** badge, status filter and key-editor block are hidden, since they could only show stale markers.

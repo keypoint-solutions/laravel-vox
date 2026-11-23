@@ -2,7 +2,9 @@
 
 namespace KeypointSolutions\LaravelVox;
 
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\Event;
 use KeypointSolutions\LaravelVox\Ai\AiModelDiscovery;
 use KeypointSolutions\LaravelVox\Ai\ClaudeModelDiscovery;
 use KeypointSolutions\LaravelVox\Ai\OpenAiModelDiscovery;
@@ -28,6 +30,7 @@ use KeypointSolutions\LaravelVox\Commands\TranslateMissingTranslationsCommand;
 use KeypointSolutions\LaravelVox\Support\VoxConfig;
 use KeypointSolutions\LaravelVox\Support\VoxDatabaseManager;
 use KeypointSolutions\LaravelVox\Support\VoxMutationLock;
+use KeypointSolutions\LaravelVox\Support\VoxRuntimeLimits;
 use KeypointSolutions\LaravelVox\Support\VoxSettingsRepository;
 use KeypointSolutions\LaravelVox\Translation\Files\TranslationFileTransaction;
 use KeypointSolutions\LaravelVox\Translation\Locales\VoxLocaleDeclaration;
@@ -87,6 +90,12 @@ class LaravelVoxServiceProvider extends PackageServiceProvider
         });
 
         if ($this->app->runningInConsole()) {
+            Event::listen(CommandStarting::class, function (CommandStarting $event): void {
+                if (str_starts_with((string) $event->command, 'vox:')) {
+                    app(VoxRuntimeLimits::class)->ensure();
+                }
+            });
+
             $this->commands([
                 AddLocaleCommand::class,
                 CheckpointCommand::class,

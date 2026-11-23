@@ -15,6 +15,7 @@
     } from '@lucide/vue';
     import { computed, markRaw, nextTick, ref } from 'vue';
 
+    import LocaleTranslationPanel from '@/components/manage/LocaleTranslationPanel.vue';
     import RemoteReconciliationPanel, { type ReconciliationPage } from '@/components/RemoteReconciliationPanel.vue';
     import { Badge, Button, Input, Label, SlidePanel, Tooltip } from '@/components/ui';
     import Alert from '@/components/ui/Alert.vue';
@@ -81,6 +82,8 @@
         auto_translate: false,
         use_default: false,
     });
+
+    const translatingLocale = ref<string | null>(null);
 
     const removingLocale = ref<SyncPageProps['locales'][number] | null>(null);
     const removalForm = useForm({ locale: '' });
@@ -229,8 +232,14 @@
             onSuccess: (responsePage) => {
                 success.value = flashSuccess(responsePage, 'Language added.');
                 localeForm.reset();
+                translatingLocale.value = (responsePage.flash?.translate_locale as string | undefined) ?? null;
             },
         });
+    }
+
+    function finishLocaleTranslation(message: string): void {
+        translatingLocale.value = null;
+        success.value = `${message} Review and approve them in Manage, then publish.`;
     }
 
     function selectArchive(event: Event): void {
@@ -472,7 +481,7 @@
                             <span class="text-muted-foreground mt-0.5 block text-xs">
                                 {{
                                     page.props.ai.available
-                                        ? 'This may take several minutes. Generated file values will be available immediately.'
+                                        ? 'Runs on this page once the language is added, with progress and a Stop button. Translations are saved as drafts for review; Publish makes them live.'
                                         : 'Configure an AI translation driver and credentials to enable this option.'
                                 }}
                             </span>
@@ -761,6 +770,15 @@
                 </form>
             </div>
         </section>
+
+        <LocaleTranslationPanel
+            :open="translatingLocale !== null"
+            :locales="translatingLocale === null ? [] : [translatingLocale]"
+            :route="routes?.manage_translation_translate_locale"
+            :auto-start-locale="translatingLocale"
+            @close="translatingLocale = null"
+            @done="finishLocaleTranslation"
+        />
 
         <RemoteReconciliationPanel
             :review="page.props.reconciliation"

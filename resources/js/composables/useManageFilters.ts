@@ -49,14 +49,25 @@ export function useManageFilters(initialPerPage: number, onApply: () => void) {
         return query;
     }
 
-    function applyFilters(pageOverride = 1): void {
-        onApply();
+    /**
+     * Reload the listing. Changing what is listed drops the selection; moving between pages of the same listing
+     * keeps it.
+     */
+    function applyFilters(pageOverride = 1, keepSelection = false): void {
+        if (!keepSelection) {
+            onApply();
+        }
+
         router.get(page.props.vox?.routes?.manage ?? page.url.split('?')[0], buildQuery(pageOverride), {
             preserveState: true,
             preserveScroll: true,
             replace: true,
             only: ['translations', 'filters', 'groups'],
         });
+    }
+
+    function goToPage(pageNumber: number): void {
+        applyFilters(pageNumber, true);
     }
 
     function applyFiltersDebounced(pageOverride = 1): void {
@@ -123,5 +134,16 @@ export function useManageFilters(initialPerPage: number, onApply: () => void) {
         }
     });
 
-    return { perPage, selectedGroup, search, status, sort, applyFilters, selectGroup, clearSearch, clearFilters };
+    return {
+        perPage,
+        selectedGroup,
+        search,
+        status,
+        sort,
+        applyFilters,
+        goToPage,
+        selectGroup,
+        clearSearch,
+        clearFilters,
+    };
 }

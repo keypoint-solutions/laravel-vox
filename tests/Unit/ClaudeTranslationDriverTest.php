@@ -141,9 +141,9 @@ it('lists the Claude models the account offers, following pagination', function 
 it('translates several texts in one request and retries an item whose placeholders were lost', function (): void {
     Http::fakeSequence()
         ->push(claudeReply("```json\n".json_encode([
-            '1' => 'Bonjour __LARAVEL_PLACEHOLDER_0__',
-            '2' => 'Au revoir',
-            '3' => 'Hallo',
+            '1-fr' => 'Bonjour __LARAVEL_PLACEHOLDER_0__',
+            '2-fr' => 'Au revoir',
+            '3-de' => 'Hallo',
         ])."\n```"))
         ->push(claudeReply('Hallo __LARAVEL_PLACEHOLDER_0__'));
 
@@ -159,9 +159,9 @@ it('translates several texts in one request and retries an item whose placeholde
     Http::assertSent(fn (Request $request): bool => str_contains($request['system'], 'mapping every ID to its translated text')
         && str_contains($request['system'], 'Preserve every token exactly.')
         && json_decode($request['messages'][0]['content'], true) === [
-            '1' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__', 'target' => 'fr'],
-            '2' => ['text' => 'Goodbye', 'target' => 'fr'],
-            '3' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__', 'target' => 'de'],
+            '1-fr' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__', 'target' => 'French (fr)'],
+            '2-fr' => ['text' => 'Goodbye', 'target' => 'French (fr)'],
+            '3-de' => ['text' => 'Hello __LARAVEL_PLACEHOLDER_0__', 'target' => 'German (de)'],
         ]);
 });
 
@@ -182,3 +182,59 @@ it('reports a failed retry and leaves later garbled items out of a batch', funct
 
     Http::assertSentCount(2);
 });
+
+it('never shifts a batch reply onto the neighbouring locale', function (string $reply, array $expected, int $requests): void {
+    Http::fake(function (Request $request) use ($reply) {
+        $single = ! str_contains($request['system'], 'JSON object of items');
+
+        return Http::response(claudeReply($single ? 'retried alone' : $reply));
+    });
+
+    $results = app(ClaudeTranslationDriver::class)->translateMany([
+        'ar' => ['text' => 'Start your day', 'target' => 'ar'],
+        'de' => ['text' => 'Start your day', 'target' => 'de'],
+        'es' => ['text' => 'Start your day', 'target' => 'es'],
+    ], 'en');
+
+    expect($results)->toBe($expected);
+    Http::assertSentCount($requests);
+})->with([
+    'ids with locale codes' => ['{"1-ar":"ابدأ يومك","2-de":"Beginne deinen Tag","3-es":"Empieza tu día"}', ['ar' => 'ابدأ يومك', 'de' => 'Beginne deinen Tag', 'es' => 'Empieza tu día'], 1],
+    'bare numbers' => ['{"1":"ابدأ يومك","2":"Beginne deinen Tag","3":"Empieza tu día"}', ['ar' => 'ابدأ يومك', 'de' => 'Beginne deinen Tag', 'es' => 'Empieza tu día'], 1],
+    'a list in item order' => ['["ابدأ يومك","Beginne deinen Tag","Empieza tu día"]', ['ar' => 'ابدأ يومك', 'de' => 'Beginne deinen Tag', 'es' => 'Empieza tu día'], 1],
+    'first item left out' => ['{"2-de":"Beginne deinen Tag","3-es":"Empieza tu día"}', ['ar' => 'retried alone', 'de' => 'Beginne deinen Tag', 'es' => 'Empieza tu día'], 3],
+    'german text under the arabic id' => ['{"1-ar":"Beginne deinen Tag","2-de":"Beginne deinen Tag","3-es":"Empieza tu día"}', ['ar' => 'retried alone', 'de' => 'Beginne deinen Tag', 'es' => 'Empieza tu día'], 3],
+]);
+
+it('refuses a list reply whose length does not match the batch', function (): void {
+    Http::fake(['*' => Http::response(claudeReply('["Beginne deinen Tag","Empieza tu día"]'))]);
+
+    app(ClaudeTranslationDriver::class)->translateMany([
+        ['text' => 'Start your day', 'target' => 'ar'],
+        ['text' => 'Start your day', 'target' => 'de'],
+        ['text' => 'Start your day', 'target' => 'es'],
+    ], 'en');
+})->throws(RuntimeException::class, 'does not match the requested items');
+
+it('asks once more when a single translation comes back in the wrong script and keeps the second reply', function (): void {
+    Http::fakeSequence()
+        ->push(claudeReply('Beginne deinen Tag'))
+        ->push(claudeReply('ابدأ يومك'));
+
+    expect(app(ClaudeTranslationDriver::class)->translate('Start your day', 'en', 'ar'))->toBe('ابدأ يومك');
+
+    Http::assertSentCount(2);
+    Http::assertSent(fn (Request $request): bool => str_contains($request['system'], 'from English (en) to Arabic (ar)'));
+    Http::assertSent(fn (Request $request): bool => str_contains($request['system'], 'An earlier attempt was not written in Arabic (ar).'));
+});
+
+it('accepts wording that legitimately stays in the source script', function (string $reply, int $requests): void {
+    Http::fake(['*' => Http::response(claudeReply($reply))]);
+
+    expect(app(ClaudeTranslationDriver::class)->translate('Fitbit Charge', 'en', 'ar'))->toBe($reply);
+
+    Http::assertSentCount($requests);
+})->with([
+    'unchanged product name' => ['Fitbit Charge', 1],
+    'still latin after asking again' => ['Fitbit Charge 5', 2],
+]);

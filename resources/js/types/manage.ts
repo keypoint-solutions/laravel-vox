@@ -83,6 +83,8 @@ export type ManagePageProps = {
     fallbackRules: FallbackRule[];
     groups: GroupItem[];
     translations: TranslationsPayload;
+    /** Ids of every translation matching the current filters; only sent when the page asks for it. */
+    matchingIds?: number[];
     locales: string[];
     missingTranslationPrefix: string;
     baseLocale: string;

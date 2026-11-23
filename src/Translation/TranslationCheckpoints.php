@@ -19,7 +19,7 @@ class TranslationCheckpoints
 
     private bool $active = false;
 
-    /** @var array<string, array<string|int, array<string, mixed>>> */
+    /** @var array<string, array<string|int, string>> Rows as they were before the first write, serialized to keep whole tables compact. */
     private array $originalRows = [];
 
     /** @var array<string, array{contents: string|null, mode: int|null}> */
@@ -27,6 +27,8 @@ class TranslationCheckpoints
 
     /** @var WeakMap<Connection, bool> */
     private WeakMap $listening;
+
+    private bool $restoresOnShutdown = false;
 
     public function __construct()
     {
@@ -50,6 +52,7 @@ class TranslationCheckpoints
 
         $connection = $this->connection();
         $this->listen($connection);
+        $this->restoreOnShutdown();
         $this->active = true;
 
         $checkpointId = null;
@@ -67,20 +70,56 @@ class TranslationCheckpoints
             if ($checkpointId !== null && $connection->table('vox_checkpoints')->where('id', $checkpointId)->exists()) {
                 throw $exception;
             }
-            foreach (array_reverse($this->originalFiles, true) as $path => $original) {
-                if ($original['contents'] === null) {
-                    File::delete($path);
-                } else {
-                    File::ensureDirectoryExists(dirname($path));
-                    File::replace($path, $original['contents'], $original['mode']);
-                }
-            }
+            $this->restoreOriginalFiles();
             throw $exception;
         } finally {
             $this->active = false;
             $this->originalRows = [];
             $this->originalFiles = [];
         }
+    }
+
+    /**
+     * Put every file changed since the checkpoint started back, removing language directories left empty.
+     */
+    private function restoreOriginalFiles(): void
+    {
+        foreach (array_reverse($this->originalFiles, true) as $path => $original) {
+            if ($original['contents'] === null) {
+                File::delete($path);
+                $this->removeEmptyLanguageDirectories(dirname($path));
+            } else {
+                File::ensureDirectoryExists(dirname($path));
+                File::replace($path, $original['contents'], $original['mode']);
+            }
+        }
+    }
+
+    /**
+     * A fatal error, such as an exceeded time or memory limit, skips the rollback in run() while the database still
+     * rolls back, so the files are put back when the request ends with a checkpoint open.
+     */
+    private function restoreOnShutdown(): void
+    {
+        if ($this->restoresOnShutdown) {
+            return;
+        }
+        $this->restoresOnShutdown = true;
+
+        register_shutdown_function(function (): void {
+            if (! $this->active) {
+                return;
+            }
+
+            @ini_set('memory_limit', '-1');
+            @set_time_limit(60);
+
+            try {
+                $this->restoreOriginalFiles();
+            } catch (Throwable) {
+                return;
+            }
+        });
     }
 
     public function create(string $label): int
@@ -246,7 +285,7 @@ class TranslationCheckpoints
         if (! array_key_exists($table, $this->originalRows)) {
             $this->originalRows[$table] = [];
             foreach ($this->readRows($table) as $key => $row) {
-                $this->originalRows[$table][$key] = $row;
+                $this->originalRows[$table][$key] = serialize($row);
             }
         }
     }
@@ -271,14 +310,14 @@ class TranslationCheckpoints
         $rows = [];
         foreach (array_keys($this->originalRows) as $table) {
             foreach ($this->readRows($table) as $key => $after) {
-                $before = $this->originalRows[$table][$key] ?? null;
+                $before = isset($this->originalRows[$table][$key]) ? unserialize($this->originalRows[$table][$key]) : null;
                 if (! $this->sameRow($before, $after)) {
                     $rows[$table][$key] = ['before' => $before, 'after' => $after];
                 }
                 unset($this->originalRows[$table][$key]);
             }
             foreach ($this->originalRows[$table] as $key => $before) {
-                $rows[$table][$key] = ['before' => $before, 'after' => null];
+                $rows[$table][$key] = ['before' => unserialize($before), 'after' => null];
             }
             unset($this->originalRows[$table]);
         }

@@ -64,3 +64,19 @@ it('reports a failed batch request against its first item', function (): void {
     expect(array_keys($results))->toBe(['a'])
         ->and($results['a']->getMessage())->toBe('Quota exceeded.');
 });
+
+it('batches by target locale, and shares a batch only between locales that have a single item', function (): void {
+    $batcher = new TranslationBatcher;
+    $item = fn (string $target): array => ['text' => 'Hello', 'target' => $target];
+
+    expect($batcher->chunk([
+        'a.ar' => $item('ar'), 'a.de' => $item('de'), 'a.fr' => $item('fr'),
+        'b.ar' => $item('ar'), 'b.de' => $item('de'),
+    ]))->toBe([
+        ['a.ar' => $item('ar'), 'b.ar' => $item('ar')],
+        ['a.de' => $item('de'), 'b.de' => $item('de')],
+        ['a.fr' => $item('fr')],
+    ])->and($batcher->chunk(['ar' => $item('ar'), 'de' => $item('de'), 'es' => $item('es')]))->toBe([
+        ['ar' => $item('ar'), 'de' => $item('de'), 'es' => $item('es')],
+    ]);
+});

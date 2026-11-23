@@ -146,3 +146,18 @@ it('returns a success flash after saving translation values', function (): void 
         ->where('context->translation_id', $translation->id)
         ->exists())->toBeTrue();
 });
+
+it('bulk approves a selection that spans more than one database chunk', function (): void {
+    $this->withoutVoxCsrfMiddleware();
+
+    $ids = VoxTranslation::factory()->count(520)->pending()->create()->pluck('id')->all();
+    $deleted = VoxTranslation::factory()->pending()->create(['is_pending_delete' => true]);
+
+    $this->from('/vox/manage')
+        ->post('/vox/manage/translations/bulk-approval', ['ids' => [...$ids, $deleted->id], 'status' => 'approved'])
+        ->assertRedirect('/vox/manage')
+        ->assertInertiaFlash('success', 'Approved 520 translations.');
+
+    expect(VoxTranslation::query()->whereIn('id', $ids)->where('status', 'approved')->count())->toBe(520)
+        ->and($deleted->fresh()->status)->toBe('pending');
+});

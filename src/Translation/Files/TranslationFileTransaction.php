@@ -21,33 +21,29 @@ class TranslationFileTransaction
     /** @var array<int, Closure> */
     private array $afterCommit = [];
 
+    /** @var array<int, string> Directories created for new files, parents before children. */
+    private array $createdDirectories = [];
+
+    private bool $restoresOnShutdown = false;
+
     public function run(Closure $callback): mixed
     {
         if ($this->active) {
             return $callback();
         }
+        $this->restoreOnShutdown();
         $this->active = true;
         try {
             $result = $callback();
             $afterCommit = $this->afterCommit;
         } catch (Throwable $exception) {
-            foreach ($this->directories as $path => $mode) {
-                File::ensureDirectoryExists($path, $mode);
-                chmod($path, $mode);
-            }
-            foreach (array_reverse($this->originals, true) as $path => $original) {
-                if ($original === null) {
-                    File::delete($path);
-                } else {
-                    File::ensureDirectoryExists(dirname($path));
-                    File::replace($path, $original['contents'], $original['mode']);
-                }
-            }
+            $this->rollBack();
             throw $exception;
         } finally {
             $this->active = false;
             $this->originals = [];
             $this->directories = [];
+            $this->createdDirectories = [];
             $this->afterCommit = [];
         }
 
@@ -73,6 +69,7 @@ class TranslationFileTransaction
             return;
         }
         $this->remember($path);
+        $this->rememberMissingDirectories(dirname($path));
         File::ensureDirectoryExists(dirname($path));
         File::replace($path, $contents, $this->permissions($path));
         if (! File::exists($path) || File::get($path) !== $contents) {
@@ -111,6 +108,76 @@ class TranslationFileTransaction
         }
         if (! rmdir($path)) {
             throw new RuntimeException('Unable to remove translation directory: '.$path);
+        }
+    }
+
+    /**
+     * Put every changed file back and remove the directories created for new ones.
+     */
+    private function rollBack(): void
+    {
+        foreach ($this->directories as $path => $mode) {
+            File::ensureDirectoryExists($path, $mode);
+            chmod($path, $mode);
+        }
+        foreach (array_reverse($this->originals, true) as $path => $original) {
+            if ($original === null) {
+                File::delete($path);
+            } else {
+                File::ensureDirectoryExists(dirname($path));
+                File::replace($path, $original['contents'], $original['mode']);
+            }
+        }
+        foreach (array_reverse($this->createdDirectories) as $directory) {
+            if (is_dir($directory) && count(scandir($directory) ?: []) === 2) {
+                @rmdir($directory);
+            }
+        }
+    }
+
+    /**
+     * A fatal error, such as an exceeded time or memory limit, skips the rollback above while the database still
+     * rolls back, so the files are put back when the request ends with a transaction open.
+     */
+    private function restoreOnShutdown(): void
+    {
+        if ($this->restoresOnShutdown) {
+            return;
+        }
+        $this->restoresOnShutdown = true;
+
+        register_shutdown_function(function (): void {
+            if (! $this->active) {
+                return;
+            }
+
+            @ini_set('memory_limit', '-1');
+            @set_time_limit(60);
+
+            try {
+                $this->rollBack();
+            } catch (Throwable) {
+                return;
+            }
+        });
+    }
+
+    private function rememberMissingDirectories(string $directory): void
+    {
+        if (! $this->active) {
+            return;
+        }
+
+        $missing = [];
+        while (! is_dir($directory) && dirname($directory) !== $directory) {
+            $missing[] = $directory;
+            $directory = dirname($directory);
+        }
+
+        foreach (array_reverse($missing) as $path) {
+            if (! in_array($path, $this->createdDirectories, true)) {
+                $this->createdDirectories[] = $path;
+            }
         }
     }
 

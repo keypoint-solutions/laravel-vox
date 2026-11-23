@@ -14,6 +14,10 @@ use Throwable;
 
 class ProvisionLocaleController
 {
+    /**
+     * Add a language. AI translation is not run here: the page is told which locale to translate and repeats short
+     * translation requests, so the work survives proxy and PHP time limits.
+     */
     public function __invoke(
         Request $request,
         VoxLocaleResolver $localeResolver,
@@ -46,7 +50,7 @@ class ProvisionLocaleController
         }
 
         try {
-            $result = $provisioner->provision($locale, $autoTranslate, $useDefault);
+            $result = $provisioner->provision($locale, false, $useDefault);
         } catch (Throwable $exception) {
             report($exception);
 
@@ -60,20 +64,12 @@ class ProvisionLocaleController
             return Inertia::flash('success', "Added {$name} ({$result->locale}) using default language wording. Publish to create its language files.{$warning}")->back();
         }
 
-        if ($autoTranslate && $result->translationFailure !== null) {
-            return Inertia::flash(
-                'success',
-                "Added {$name} ({$result->locale}) and AI translated {$result->translatedValues} of {$result->values} values, "
-                    ."then stopped: {$result->translationFailure} The remaining values are marked for translation.{$warning}"
-            )->back();
-        }
-
         if ($autoTranslate) {
             return Inertia::flash(
                 'success',
-                "Added {$name} ({$result->locale}) and AI translated {$result->translatedValues} values. "
-                    .'The new file values are live and available in Manage.'.$warning
-            )->back();
+                "Added {$name} ({$result->locale}) with {$result->values} values marked for translation. "
+                    .'AI translation runs from this page and saves drafts for review.'.$warning
+            )->flash('translate_locale', $result->locale)->back();
         }
 
         return Inertia::flash(

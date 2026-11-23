@@ -30,7 +30,9 @@ class TranslationSyncer
     {
         return app(VoxMutationLock::class)->run(
             fn (): SyncResult => VoxConfig::connection()
-                ->transaction(fn (): SyncResult => $this->syncTranslations($locales, $scanResults, $deployment)),
+                ->transaction(fn (): SyncResult => $this->dynamicKeys->memoized(
+                    fn (): SyncResult => $this->syncTranslations($locales, $scanResults, $deployment)
+                )),
         );
     }
 
@@ -101,14 +103,15 @@ class TranslationSyncer
             }
 
             $contentChanged = false;
+            $existingValues = $isNew
+                ? collect()
+                : VoxTranslationValue::query()->where('translation_id', $translation->id)->lockForUpdate()->get()->keyBy('locale');
 
             foreach ($payload['values'] as $locale => $value) {
-                $translationValue = VoxTranslationValue::query()->lockForUpdate()->firstOrNew(
-                    [
-                        'translation_id' => $translation->id,
-                        'locale' => $locale,
-                    ]
-                );
+                $translationValue = $existingValues->get($locale) ?? new VoxTranslationValue([
+                    'translation_id' => $translation->id,
+                    'locale' => $locale,
+                ]);
 
                 if ($translationValue->exists) {
                     $seenValueIds[$translationValue->id] = true;
@@ -285,6 +288,91 @@ class TranslationSyncer
         $result->setOrphanTranslations($orphanCount);
 
         return $result;
+    }
+
+    /**
+     * Record the file values of a locale that was just created, touching only that locale's values.
+     *
+     * Returns null, changing nothing, when a full sync is needed instead: a key in the files is not an active
+     * translation in the database, or the locale already has values there.
+     */
+    public function importLocale(string $locale): ?int
+    {
+        return app(VoxMutationLock::class)->run(fn (): ?int => VoxConfig::connection()->transaction(function () use ($locale): ?int {
+            $translationIds = $this->activeTranslationIds($locale);
+
+            if ($translationIds === null || VoxTranslationValue::query()->where('locale', $locale)->exists()) {
+                return null;
+            }
+
+            $timestamp = now()->toDateTimeString();
+            $rows = [];
+
+            foreach ($translationIds as $translationId => $value) {
+                $rows[] = [
+                    'translation_id' => $translationId,
+                    'locale' => $locale,
+                    'value' => $value,
+                    'file_value' => $value,
+                    'is_obsolete' => false,
+                    'is_pending_publish' => false,
+                    'is_approved' => true,
+                    'created_at' => $timestamp,
+                    'updated_at' => $timestamp,
+                ];
+            }
+
+            foreach (array_chunk($rows, 200) as $chunk) {
+                VoxTranslationValue::query()->insert($chunk);
+            }
+
+            return count($rows);
+        }));
+    }
+
+    /**
+     * Whether every key in the locale's files is an active translation in the database, so nothing new would be
+     * discovered by syncing them.
+     */
+    public function coversLocale(string $locale): bool
+    {
+        return $this->activeTranslationIds($locale) !== null;
+    }
+
+    /**
+     * The locale's file values keyed by translation ID, leaving out keys pending deletion, or null when a key is
+     * unknown to the database or orphaned there.
+     *
+     * @return array<int, string>|null
+     */
+    private function activeTranslationIds(string $locale): ?array
+    {
+        $langPath = $this->files->langPath();
+        $payloads = $this->loadTranslations(
+            $this->collectGroupFiles($langPath, [$locale]),
+            $this->collectJsonFiles($langPath, [$locale])
+        );
+        $known = [];
+
+        foreach (VoxTranslation::query()->toBase()->select(['id', 'group', 'key', 'is_orphan', 'is_pending_delete'])->lazyById(1000) as $row) {
+            $known[($row->group ?? 'json')."\0".$row->key] = $row;
+        }
+
+        $values = [];
+
+        foreach ($payloads as $payload) {
+            $row = $known[$payload['group']."\0".$payload['key']] ?? null;
+
+            if ($row === null || $row->is_orphan) {
+                return null;
+            }
+
+            if (! $row->is_pending_delete) {
+                $values[(int) $row->id] = $payload['values'][$locale];
+            }
+        }
+
+        return $values;
     }
 
     /**
